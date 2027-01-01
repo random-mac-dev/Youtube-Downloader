@@ -82,7 +82,7 @@ final class DownloadModel: ObservableObject {
             do {
                 var request = URLRequest(url: URL(string: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")!)
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("YouTubeDownloader/2.6.4", forHTTPHeaderField: "User-Agent")
+                request.setValue("YouTubeDownloader/2.7.0", forHTTPHeaderField: "User-Agent")
                 let (releaseData, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                     throw UpdateError.message("GitHub returned an unexpected response.")
@@ -166,7 +166,7 @@ final class DownloadModel: ObservableObject {
             do {
                 var request = URLRequest(url: URL(string: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")!)
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("YouTubeDownloader/2.6.4", forHTTPHeaderField: "User-Agent")
+                request.setValue("YouTubeDownloader/2.7.0", forHTTPHeaderField: "User-Agent")
                 let (releaseData, releaseResponse) = try await URLSession.shared.data(for: request)
                 guard let releaseHTTP = releaseResponse as? HTTPURLResponse, releaseHTTP.statusCode == 200 else {
                     throw UpdateError.message("GitHub returned an unexpected response.")
@@ -359,12 +359,13 @@ final class DownloadModel: ObservableObject {
     }
 
     func startConversion() {
+        guard !isDownloading else { return }
         guard let file = converterSource else {
             status = "Choose a video first."
             return
         }
         guard executable("ffmpeg") != nil, executable("ffprobe") != nil else {
-            status = "Install the required tools from Settings first."
+            status = "Install the required tools to continue."
             showToolSetup = true
             return
         }
@@ -376,6 +377,7 @@ final class DownloadModel: ObservableObject {
     }
 
     func start() {
+        guard !isDownloading else { return }
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let link = URL(string: trimmed),
               ["http", "https"].contains(link.scheme?.lowercased() ?? ""),
@@ -385,12 +387,12 @@ final class DownloadModel: ObservableObject {
             return
         }
         guard let downloader = executable("yt-dlp") else {
-            status = "Install the required tools from Settings first."
+            status = "Install the required tools to continue."
             showToolSetup = true
             return
         }
         guard let ffmpeg = executable("ffmpeg"), executable("ffprobe") != nil else {
-            status = "Install the required tools from Settings first."
+            status = "Install the required tools to continue."
             showToolSetup = true
             return
         }
@@ -406,9 +408,9 @@ final class DownloadModel: ObservableObject {
 
         let task = Process()
         task.executableURL = downloader
-        var args = ["--newline", "--no-playlist", "--no-overwrites", "--paths", folder.path,
-                    "--output", format == 0 ? "%(title).200B [%(id)s].%(ext)s" :
-                        "%(title).200B [%(id)s] - MP3 \(audioBitrate)k.%(ext)s",
+        var args = ["--ignore-config", "--newline", "--progress", "--no-playlist", "--no-overwrites", "--paths", folder.path,
+                    "--output", format == 0 ? "%(title).170B [%(id)s].%(ext)s" :
+                        "%(title).170B [%(id)s] - MP3 \(audioBitrate)k.%(ext)s",
                     "--print", "after_move:CODEX_FILE:%(filepath)s",
                     "--ffmpeg-location", ffmpeg.deletingLastPathComponent().path]
         if format == 0 {
@@ -464,6 +466,8 @@ final class DownloadModel: ObservableObject {
         catch {
             isDownloading = false
             process = nil
+            phase = "Error"
+            pipe.fileHandleForReading.readabilityHandler = nil
             status = "Could not start yt-dlp: \(error.localizedDescription)"
         }
     }
@@ -568,7 +572,7 @@ final class DownloadModel: ObservableObject {
         guard let ffmpeg = executable("ffmpeg"), let ffprobe = executable("ffprobe") else {
             isDownloading = false
             phase = "Error"
-            status = "Install the required tools from Settings first."
+            status = "Install the required tools to continue."
             showToolSetup = true
             return
         }
@@ -636,7 +640,7 @@ final class DownloadModel: ObservableObject {
         var args = ["-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-i", source.path,
                     "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
         if preset == 0 && quality == 0 && !forceSoftware {
-            let pixels = videoInfo.width * videoInfo.height
+            let pixels = Double(videoInfo.width) * Double(videoInfo.height)
             let bitrate = pixels <= 1280 * 720 ? "3M" : pixels <= 1920 * 1080 ? "6M" : pixels <= 2560 * 1440 ? "10M" : "20M"
             args += ["-c:v", "h264_videotoolbox", "-b:v", bitrate, "-profile:v", "high", "-pix_fmt", "yuv420p"]
         } else if preset == 0 {
@@ -650,6 +654,7 @@ final class DownloadModel: ObservableObject {
         }
         if preset == 2 { args += ["-c:a", "pcm_s16le"] }
         else { args += ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"] }
+        args.insert(contentsOf: ["-nostdin", "-n"], at: 0)
         args.append(finalOutput.path)
         task.arguments = args
         let pipe = Pipe()
@@ -748,8 +753,8 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @StateObject private var model = DownloadModel()
-    private let releaseVersion = "2.6.4"
-    private let isBetaRelease = true
+    private let releaseVersion = "2.7.0"
+    private let isBetaRelease = false
     private let navy = Color(red: 0.09, green: 0.18, blue: 0.29)
     private var primaryText: Color { colorScheme == .dark ? .white : navy }
     private var glassBorder: Color { colorScheme == .dark ? .white.opacity(0.14) : .white.opacity(0.55) }
