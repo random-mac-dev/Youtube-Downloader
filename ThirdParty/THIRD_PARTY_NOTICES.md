@@ -1,4 +1,4 @@
-# Third-party tools used by YouTube Downloader 2.6.4 Beta
+# Third-party tools used by YouTube Downloader 2.7.0
 
 The downloadable application and DMG do not contain yt-dlp, FFmpeg, or FFprobe executables.
 
