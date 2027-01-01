@@ -1,10 +1,8 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 import Darwin
 import CryptoKit
 
-@MainActor
 final class DownloadModel: ObservableObject {
     @Published var url = ""
     @Published var folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory())
@@ -20,18 +18,6 @@ final class DownloadModel: ObservableObject {
     @Published var isDownloading = false
     @Published var log = ""
     @Published var phase = "Ready"
-    @Published var autoUpdateYTDLP: Bool {
-        didSet { UserDefaults.standard.set(autoUpdateYTDLP, forKey: "autoUpdateYTDLP") }
-    }
-    @Published var isCheckingForUpdates = false
-    @Published var updateStatus = "Ready to check for yt-dlp updates."
-    @Published var latestYTDLPVersion: String?
-    @Published var toolsReady = false
-    @Published var isInstallingTools = false
-    @Published var toolInstallStatus = "Required tools are not installed."
-    @Published var toolInstallProgress: Double = 0
-    @Published var showToolSetup = false
-    @Published var restartRequired = false
 
     private var process: Process?
     private var partialLine = ""
@@ -40,294 +26,20 @@ final class DownloadModel: ObservableObject {
     private var duration: Double = 0
     private var cancelled = false
     private var filesBeforeDownload: Set<String>?
-    private let managedVersionKey = "managedYTDLPVersion"
-    private let lastUpdateCheckKey = "lastYTDLPUpdateCheck"
 
-    init() {
-        if UserDefaults.standard.object(forKey: "autoUpdateYTDLP") == nil {
-            autoUpdateYTDLP = true
-        } else {
-            autoUpdateYTDLP = UserDefaults.standard.bool(forKey: "autoUpdateYTDLP")
-        }
-        toolsReady = requiredToolsAreInstalled
-        showToolSetup = !toolsReady
-        if toolsReady { toolInstallStatus = "Required tools are installed and ready." }
-    }
-
-    var activeYTDLPVersion: String {
-        if FileManager.default.isExecutableFile(atPath: managedYTDLPURL.path),
-           let managed = UserDefaults.standard.string(forKey: managedVersionKey) {
-            return managed + " (updated)"
-        }
-        return "Not installed"
-    }
-
-    var managedYTDLPFolder: String { managedToolsDirectory.path }
-    var hasManagedYTDLP: Bool { FileManager.default.isExecutableFile(atPath: managedYTDLPURL.path) }
-
-    func checkAutomaticallyIfNeeded() {
-        guard autoUpdateYTDLP, hasManagedYTDLP else { return }
-        if let last = UserDefaults.standard.object(forKey: lastUpdateCheckKey) as? Date,
-           Date().timeIntervalSince(last) < 6 * 60 * 60 { return }
-        checkForYTDLPUpdates()
-    }
-
-    func checkForYTDLPUpdates() {
-        guard !isCheckingForUpdates else { return }
-        isCheckingForUpdates = true
-        updateStatus = "Checking GitHub for yt-dlp updates…"
-        UserDefaults.standard.set(Date(), forKey: lastUpdateCheckKey)
-
-        Task {
-            do {
-                var request = URLRequest(url: URL(string: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")!)
-                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("YouTubeDownloader/2.7.0", forHTTPHeaderField: "User-Agent")
-                let (releaseData, response) = try await URLSession.shared.data(for: request)
-                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                    throw UpdateError.message("GitHub returned an unexpected response.")
-                }
-                let release = try JSONDecoder().decode(GitHubRelease.self, from: releaseData)
-                latestYTDLPVersion = release.tagName
-
-        let installed = UserDefaults.standard.string(forKey: managedVersionKey) ?? "0"
-                guard Self.isNewerVersion(release.tagName, than: installed) else {
-                    updateStatus = "yt-dlp \(installed) is up to date."
-                    isCheckingForUpdates = false
-                    return
-                }
-                guard let asset = release.assets.first(where: { $0.name == "yt-dlp_macos" }),
-                      let expected = asset.digest?.replacingOccurrences(of: "sha256:", with: ""),
-                      expected.count == 64 else {
-                    throw UpdateError.message("The release does not include a verifiable macOS asset.")
-                }
-
-                updateStatus = "Downloading yt-dlp \(release.tagName)…"
-                let (binary, assetResponse) = try await URLSession.shared.data(from: asset.downloadURL)
-                guard let assetHTTP = assetResponse as? HTTPURLResponse, assetHTTP.statusCode == 200 else {
-                    throw UpdateError.message("The yt-dlp download failed.")
-                }
-                let actual = SHA256.hash(data: binary).map { String(format: "%02x", $0) }.joined()
-                guard actual == expected.lowercased() else {
-                    throw UpdateError.message("The downloaded yt-dlp checksum did not match GitHub.")
-                }
-                guard binary.count > 1_000_000 else {
-                    throw UpdateError.message("The downloaded yt-dlp file was unexpectedly small.")
-                }
-
-                try FileManager.default.createDirectory(at: managedToolsDirectory, withIntermediateDirectories: true)
-                let temporary = managedToolsDirectory.appendingPathComponent("yt-dlp.download")
-                try binary.write(to: temporary, options: .atomic)
-                guard chmod(temporary.path, S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) == 0 else {
-                    throw UpdateError.message("The downloaded tool could not be made executable.")
-                }
-                if FileManager.default.fileExists(atPath: managedYTDLPURL.path) {
-                    _ = try FileManager.default.replaceItemAt(managedYTDLPURL, withItemAt: temporary)
-                } else {
-                    try FileManager.default.moveItem(at: temporary, to: managedYTDLPURL)
-                }
-                UserDefaults.standard.set(release.tagName, forKey: managedVersionKey)
-                updateStatus = "Updated yt-dlp to \(release.tagName). New downloads will use it."
-            } catch {
-                updateStatus = "Update check failed: \(error.localizedDescription)"
-            }
-            isCheckingForUpdates = false
-        }
-    }
-
-    func showManagedToolsFolder() {
-        try? FileManager.default.createDirectory(at: managedToolsDirectory, withIntermediateDirectories: true)
-        NSWorkspace.shared.activateFileViewerSelecting([managedToolsDirectory])
-    }
-
-    private var managedToolsDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return base.appendingPathComponent("YouTube Downloader", isDirectory: true)
-            .appendingPathComponent("Tools", isDirectory: true)
-    }
-
-    private var managedYTDLPURL: URL { managedToolsDirectory.appendingPathComponent("yt-dlp") }
-    private var managedFFmpegURL: URL { managedToolsDirectory.appendingPathComponent("ffmpeg") }
-    private var managedFFprobeURL: URL { managedToolsDirectory.appendingPathComponent("ffprobe") }
-    private var requiredToolsAreInstalled: Bool {
-        [managedYTDLPURL, managedFFmpegURL, managedFFprobeURL].allSatisfy {
-            FileManager.default.isExecutableFile(atPath: $0.path)
-        }
-    }
-
-    func installRequiredTools() {
-        guard !isInstallingTools && !isDownloading else { return }
-        isInstallingTools = true
-        restartRequired = false
-        toolInstallProgress = 0.03
-        toolInstallStatus = "Contacting the official yt-dlp release…"
-
-        Task {
-            do {
-                var request = URLRequest(url: URL(string: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")!)
-                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("YouTubeDownloader/2.7.0", forHTTPHeaderField: "User-Agent")
-                let (releaseData, releaseResponse) = try await URLSession.shared.data(for: request)
-                guard let releaseHTTP = releaseResponse as? HTTPURLResponse, releaseHTTP.statusCode == 200 else {
-                    throw UpdateError.message("GitHub returned an unexpected response.")
-                }
-                let release = try JSONDecoder().decode(GitHubRelease.self, from: releaseData)
-                guard let asset = release.assets.first(where: { $0.name == "yt-dlp_macos" }),
-                      let ytDigest = asset.digest?.replacingOccurrences(of: "sha256:", with: ""),
-                      ytDigest.count == 64 else {
-                    throw UpdateError.message("The current yt-dlp release has no verifiable macOS download.")
-                }
-
-                try FileManager.default.createDirectory(at: managedToolsDirectory, withIntermediateDirectories: true)
-                toolInstallStatus = "Downloading yt-dlp…"
-                let ytFile = try await Self.downloadVerified(asset.downloadURL, expectedSHA256: ytDigest)
-                toolInstallProgress = 0.28
-
-                toolInstallStatus = "Downloading FFmpeg…"
-                let ffmpegArchive = try await Self.downloadVerified(
-                    URL(string: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip")!,
-                    expectedSHA256: "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924")
-                toolInstallProgress = 0.56
-
-                toolInstallStatus = "Downloading FFprobe…"
-                let ffprobeArchive = try await Self.downloadVerified(
-                    URL(string: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffprobe.zip")!,
-                    expectedSHA256: "fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6")
-                toolInstallProgress = 0.78
-
-                toolInstallStatus = "Installing verified tools…"
-                try await Self.installDownloadedTools(ytDLP: ytFile, ffmpegArchive: ffmpegArchive,
-                                                      ffprobeArchive: ffprobeArchive, into: managedToolsDirectory)
-                UserDefaults.standard.set(release.tagName, forKey: managedVersionKey)
-                latestYTDLPVersion = release.tagName
-                toolsReady = requiredToolsAreInstalled
-                guard toolsReady else { throw UpdateError.message("The tools did not finish installing correctly.") }
-                toolInstallProgress = 1
-                toolInstallStatus = "Setup complete. Restart the app to finish applying the tools."
-                updateStatus = "yt-dlp \(release.tagName) is installed."
-                restartRequired = true
-            } catch {
-                toolsReady = requiredToolsAreInstalled
-                toolInstallStatus = "Setup failed: \(error.localizedDescription)"
-                toolInstallProgress = 0
-            }
-            isInstallingTools = false
-        }
-    }
-
-    func restartApp() {
-        guard restartRequired, !isInstallingTools else { return }
-        let currentPID = ProcessInfo.processInfo.processIdentifier
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/sh")
-        task.arguments = [
-            "-c",
-            "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.1; done; /usr/bin/open \"$2\"",
-            "restart",
-            String(currentPID),
-            Bundle.main.bundleURL.path
-        ]
-        task.standardInput = FileHandle.nullDevice
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        do {
-            try task.run()
-            NSApp.terminate(nil)
-        } catch {
-            toolInstallStatus = "Close and reopen the app to finish setup."
-        }
-    }
-
-    private nonisolated static func downloadVerified(_ url: URL, expectedSHA256: String) async throws -> URL {
-        let (temporary, response) = try await URLSession.shared.download(from: url)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw UpdateError.message("A required download failed.")
-        }
-        let data = try Data(contentsOf: temporary, options: .mappedIfSafe)
-        let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard actual == expectedSHA256.lowercased() else {
-            throw UpdateError.message("A required tool failed its SHA-256 security check.")
-        }
-        let retained = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.copyItem(at: temporary, to: retained)
-        return retained
-    }
-
-    private nonisolated static func installDownloadedTools(ytDLP: URL, ffmpegArchive: URL,
-                                                            ffprobeArchive: URL, into destination: URL) async throws {
-        try await Task.detached {
-            let fm = FileManager.default
-            let staging = fm.temporaryDirectory.appendingPathComponent("YouTubeDownloaderTools-\(UUID().uuidString)", isDirectory: true)
-            defer {
-                try? fm.removeItem(at: staging)
-                try? fm.removeItem(at: ytDLP)
-                try? fm.removeItem(at: ffmpegArchive)
-                try? fm.removeItem(at: ffprobeArchive)
-            }
-            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-
-            func extract(_ archive: URL, to folder: URL) throws {
-                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-                process.arguments = ["-x", "-k", archive.path, folder.path]
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                try process.run()
-                process.waitUntilExit()
-                guard process.terminationStatus == 0 else { throw UpdateError.message("A verified tool archive could not be opened.") }
-            }
-
-            let ffmpegFolder = staging.appendingPathComponent("ffmpeg", isDirectory: true)
-            let ffprobeFolder = staging.appendingPathComponent("ffprobe", isDirectory: true)
-            try extract(ffmpegArchive, to: ffmpegFolder)
-            try extract(ffprobeArchive, to: ffprobeFolder)
-
-            func locate(_ name: String, beneath folder: URL) throws -> URL {
-                guard let enumerator = fm.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]),
-                      let found = enumerator.compactMap({ $0 as? URL }).first(where: { $0.lastPathComponent == name }) else {
-                    throw UpdateError.message("The \(name) executable was missing from its verified archive.")
-                }
-                return found
-            }
-
-            let candidates = [(ytDLP, "yt-dlp"), (try locate("ffmpeg", beneath: ffmpegFolder), "ffmpeg"),
-                              (try locate("ffprobe", beneath: ffprobeFolder), "ffprobe")]
-            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
-            for (source, name) in candidates {
-                let target = destination.appendingPathComponent(name)
-                let pending = destination.appendingPathComponent(".\(name).installing")
-                try? fm.removeItem(at: pending)
-                try fm.copyItem(at: source, to: pending)
-                guard chmod(pending.path, S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) == 0 else {
-                    throw UpdateError.message("The \(name) tool could not be made executable.")
-                }
-                if fm.fileExists(atPath: target.path) { _ = try fm.replaceItemAt(target, withItemAt: pending) }
-                else { try fm.moveItem(at: pending, to: target) }
-            }
-        }.value
-    }
-
-    private struct GitHubRelease: Decodable {
-        let tagName: String
-        let assets: [GitHubAsset]
-        enum CodingKeys: String, CodingKey { case tagName = "tag_name"; case assets }
-    }
-
-    private struct GitHubAsset: Decodable {
-        let name: String
-        let downloadURL: URL
-        let digest: String?
-        enum CodingKeys: String, CodingKey { case name; case downloadURL = "browser_download_url"; case digest }
-    }
-
-    private enum UpdateError: LocalizedError {
-        case message(String)
-        var errorDescription: String? { if case .message(let value) = self { return value }; return nil }
-    }
-
-    private static func isNewerVersion(_ candidate: String, than installed: String) -> Bool {
-        candidate.compare(installed, options: .numeric) == .orderedDescending
+    private func diagnostic(_ message: String) {
+        let logs = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Logs", isDirectory: true)
+        guard let directory = logs else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("YouTube Downloader Intel.log")
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let data = "[\(stamp)] \(message)\n".data(using: .utf8) ?? Data()
+        if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
+        guard let handle = try? FileHandle(forWritingTo: file) else { return }
+        handle.seekToEndOfFile()
+        handle.write(data)
+        handle.closeFile()
     }
 
     func chooseFolder() {
@@ -365,8 +77,7 @@ final class DownloadModel: ObservableObject {
             return
         }
         guard executable("ffmpeg") != nil, executable("ffprobe") != nil else {
-            status = "Install the required tools to continue."
-            showToolSetup = true
+            installTools()
             return
         }
         log = ""
@@ -378,6 +89,7 @@ final class DownloadModel: ObservableObject {
 
     func start() {
         guard !isDownloading else { return }
+        diagnostic("Download button pressed")
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let link = URL(string: trimmed),
               ["http", "https"].contains(link.scheme?.lowercased() ?? ""),
@@ -387,13 +99,11 @@ final class DownloadModel: ObservableObject {
             return
         }
         guard let downloader = executable("yt-dlp") else {
-            status = "Install the required tools to continue."
-            showToolSetup = true
+            installTools()
             return
         }
         guard let ffmpeg = executable("ffmpeg"), executable("ffprobe") != nil else {
-            status = "Install the required tools to continue."
-            showToolSetup = true
+            installTools()
             return
         }
 
@@ -407,6 +117,7 @@ final class DownloadModel: ObservableObject {
         }
 
         let task = Process()
+        diagnostic("Bundled tools found; preparing yt-dlp")
         task.executableURL = downloader
         var args = ["--ignore-config", "--newline", "--progress", "--no-playlist", "--no-overwrites", "--paths", folder.path,
                     "--output", format == 0 ? "%(title).170B [%(id)s].%(ext)s" :
@@ -441,13 +152,13 @@ final class DownloadModel: ObservableObject {
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
-            Task { @MainActor [weak self] in self?.receive(chunk) }
+            DispatchQueue.main.async { [weak self] in self?.receive(chunk) }
         }
         task.terminationHandler = { [weak self] finished in
             pipe.fileHandleForReading.readabilityHandler = nil
             let remainder = pipe.fileHandleForReading.readDataToEndOfFile()
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
                 if let tail = String(data: remainder, encoding: .utf8) { self.receive(tail + "\n") }
                 self.isDownloading = false
                 self.process = nil
@@ -462,8 +173,13 @@ final class DownloadModel: ObservableObject {
                 }
             }
         }
-        do { try task.run() }
+        do {
+            diagnostic("Launching yt-dlp")
+            try task.run()
+            diagnostic("yt-dlp launched with process ID \(task.processIdentifier)")
+        }
         catch {
+            diagnostic("yt-dlp launch failed: \(error.localizedDescription)")
             isDownloading = false
             process = nil
             phase = "Error"
@@ -477,9 +193,8 @@ final class DownloadModel: ObservableObject {
         guard let process, process.isRunning else { status = "Cancelling…"; return }
         process.terminate()
         status = "Cancelling…"
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            guard let self, self.process === process, process.isRunning else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self = self, self.process === process, process.isRunning else { return }
             Darwin.kill(process.processIdentifier, SIGKILL)
         }
     }
@@ -572,8 +287,7 @@ final class DownloadModel: ObservableObject {
         guard let ffmpeg = executable("ffmpeg"), let ffprobe = executable("ffprobe") else {
             isDownloading = false
             phase = "Error"
-            status = "Install the required tools to continue."
-            showToolSetup = true
+            installTools()
             return
         }
         isDownloading = true
@@ -597,9 +311,11 @@ final class DownloadModel: ObservableObject {
             return
         }
         process = task
-        Task.detached { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let info = Self.readProbeOutput(from: task, pipe: pipe)
-            await self?.completeProbe(info, source: source, ffmpeg: ffmpeg, preset: preset, quality: quality, removeSourceOnSuccess: removeSourceOnSuccess, probeProcess: task)
+            DispatchQueue.main.async { [weak self] in
+                self?.completeProbe(info, source: source, ffmpeg: ffmpeg, preset: preset, quality: quality, removeSourceOnSuccess: removeSourceOnSuccess, probeProcess: task)
+            }
         }
     }
 
@@ -637,10 +353,10 @@ final class DownloadModel: ObservableObject {
         progress = 0
         let task = Process()
         task.executableURL = ffmpeg
-        var args = ["-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-i", source.path,
+        var args = ["-nostdin", "-n", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-i", source.path,
                     "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]
         if preset == 0 && quality == 0 && !forceSoftware {
-            let pixels = Double(videoInfo.width) * Double(videoInfo.height)
+            let pixels = videoInfo.width * videoInfo.height
             let bitrate = pixels <= 1280 * 720 ? "3M" : pixels <= 1920 * 1080 ? "6M" : pixels <= 2560 * 1440 ? "10M" : "20M"
             args += ["-c:v", "h264_videotoolbox", "-b:v", bitrate, "-profile:v", "high", "-pix_fmt", "yuv420p"]
         } else if preset == 0 {
@@ -654,7 +370,6 @@ final class DownloadModel: ObservableObject {
         }
         if preset == 2 { args += ["-c:a", "pcm_s16le"] }
         else { args += ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"] }
-        args.insert(contentsOf: ["-nostdin", "-n"], at: 0)
         args.append(finalOutput.path)
         task.arguments = args
         let pipe = Pipe()
@@ -666,13 +381,13 @@ final class DownloadModel: ObservableObject {
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
-            Task { @MainActor [weak self] in self?.receive(chunk) }
+            DispatchQueue.main.async { [weak self] in self?.receive(chunk) }
         }
         task.terminationHandler = { [weak self] finished in
             pipe.fileHandleForReading.readabilityHandler = nil
             let remainder = pipe.fileHandleForReading.readDataToEndOfFile()
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
                 if let tail = String(data: remainder, encoding: .utf8) { self.receive(tail + "\n") }
                 self.process = nil
                 self.isDownloading = false
@@ -709,7 +424,7 @@ final class DownloadModel: ObservableObject {
         do { try task.run() } catch { process = nil; isDownloading = false; phase = "Error"; status = error.localizedDescription }
     }
 
-    nonisolated private static func readProbeOutput(from task: Process, pipe: Pipe) -> (video: String?, audio: String?, duration: Double, width: Int, height: Int) {
+    private static func readProbeOutput(from task: Process, pipe: Pipe) -> (video: String?, audio: String?, duration: Double, width: Int, height: Int) {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else { return (nil, nil, 0, 0, 0) }
@@ -722,27 +437,112 @@ final class DownloadModel: ObservableObject {
         return (video, audio, duration, videoStream?["width"] as? Int ?? 0, videoStream?["height"] as? Int ?? 0)
     }
 
+    private static var toolsDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("YouTube Downloader Intel/Tools", isDirectory: true)
+    }
+
     private func executable(_ name: String) -> URL? {
-        let managed = managedToolsDirectory.appendingPathComponent(name)
-        if FileManager.default.isExecutableFile(atPath: managed.path) {
-            return managed
+        let candidate = Self.toolsDirectory.appendingPathComponent(name)
+        return FileManager.default.isExecutableFile(atPath: candidate.path) ? candidate : nil
+    }
+
+    private var isInstallingTools = false
+
+    func offerToolSetup() {
+        guard ["yt-dlp", "ffmpeg", "ffprobe"].contains(where: { executable($0) == nil }) else { return }
+        installTools()
+    }
+
+    private func installTools() {
+        guard !isInstallingTools else { return }
+        let alert = NSAlert()
+        alert.messageText = "Install required tools?"
+        alert.informativeText = "The app downloads Intel-compatible tools for YouTube downloads and QuickTime conversion. An internet connection is required."
+        alert.addButton(withTitle: "Install Tools")
+        alert.addButton(withTitle: "Later")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        isInstallingTools = true
+        phase = "Setup"
+        status = "Downloading tools…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try Self.installVerifiedTools() }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isInstallingTools = false
+                switch result {
+                case .success:
+                    self.phase = "Ready"
+                    self.status = "Tools are ready. Start your download or conversion."
+                case .failure(let error):
+                    self.phase = "Error"
+                    self.status = "Tool setup failed. Try again."
+                    self.log = error.localizedDescription
+                }
+            }
         }
-        if let resourceURL = Bundle.main.resourceURL {
-            let bundled = resourceURL.appendingPathComponent("Tools", isDirectory: true).appendingPathComponent(name)
-            if FileManager.default.isExecutableFile(atPath: bundled.path) { return bundled }
+    }
+
+    private static func installVerifiedTools() throws {
+        let fm = FileManager.default
+        let target = toolsDirectory
+        let parent = target.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staging = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        let binaries = staging.appendingPathComponent("Tools", isDirectory: true)
+        try fm.createDirectory(at: binaries, withIntermediateDirectories: false)
+
+        func run(_ command: String, _ arguments: [String], tool: String) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: command)
+            process.arguments = arguments
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                throw NSError(domain: "IntelToolSetup", code: Int(process.terminationStatus),
+                              userInfo: [NSLocalizedDescriptionKey: "Could not prepare \(tool) (exit \(process.terminationStatus))."])
+            }
         }
-        let pathDirectories = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin"] + pathDirectories {
-            let candidate = URL(fileURLWithPath: directory).appendingPathComponent(name)
-            if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
+
+        let assets = [
+            ("yt-dlp", "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp_macos", "0f192b7ec147ab6288885d6351d9ab67367640029b4377576ef46dd79cf7b202"),
+            ("ffmpeg", "https://evermeet.cx/ffmpeg/ffmpeg-9.0.2.zip", "4acc0be580f9b2788029eb7bd4d645ff87968911b0a62aeeb3940d42d54558d5"),
+            ("ffprobe", "https://evermeet.cx/ffmpeg/ffprobe-9.0.2.zip", "24a9c968cd4da72d99c7245e914b921815835eb6dff01d99868031aebaf1d439")
+        ]
+        for (name, url, expected) in assets {
+            let archive = staging.appendingPathComponent(name + ".download")
+            try run("/usr/bin/curl", ["-fLsS", "--connect-timeout", "20", "--max-time", "300", "-o", archive.path, url], tool: name)
+            let data = try Data(contentsOf: archive, options: .mappedIfSafe)
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard digest == expected else {
+                throw NSError(domain: "IntelToolSetup", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "The checksum for \(name) did not match."])
+            }
+            let output = binaries.appendingPathComponent(name)
+            if name == "yt-dlp" {
+                try fm.moveItem(at: archive, to: output)
+            } else {
+                try run("/usr/bin/ditto", ["-x", "-k", archive.path, binaries.path], tool: name)
+            }
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: output.path)
+            try run(output.path, [name == "yt-dlp" ? "--version" : "-version"], tool: name)
         }
-        return nil
+
+        if fm.fileExists(atPath: target.path) {
+            _ = try fm.replaceItemAt(target, withItemAt: binaries)
+        } else {
+            try fm.moveItem(at: binaries, to: target)
+        }
     }
 
     private func processEnvironment() -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
-        let bundledTools = Bundle.main.resourceURL?.appendingPathComponent("Tools", isDirectory: true).path
-        let preferredPaths = [managedToolsDirectory.path, bundledTools, "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/bin"]
+        let bundledTools: String? = Self.toolsDirectory.path
+        let preferredPaths = [bundledTools, "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/bin"]
             .compactMap { $0 }
         environment["PATH"] = (preferredPaths + [environment["PATH"] ?? ""]).joined(separator: ":")
         return environment
@@ -751,194 +551,122 @@ final class DownloadModel: ObservableObject {
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @StateObject private var model = DownloadModel()
-    private let releaseVersion = "2.7.0"
-    private let isBetaRelease = false
-    private let navy = Color(red: 0.09, green: 0.18, blue: 0.29)
-    private var primaryText: Color { colorScheme == .dark ? .white : navy }
-    private var glassBorder: Color { colorScheme == .dark ? .white.opacity(0.14) : .white.opacity(0.55) }
-    private var surfaceFill: Color { colorScheme == .dark ? Color(nsColor: .controlBackgroundColor).opacity(0.94) : .white.opacity(0.72) }
-    private let coral = Color(red: 0.96, green: 0.32, blue: 0.25)
-    private let orange = Color(red: 1.00, green: 0.56, blue: 0.16)
-    private var accent: Color { colorScheme == .dark ? Color(red: 1.00, green: 0.48, blue: 0.31) : coral }
+    @ObservedObject var model: DownloadModel
+
+    private var accent: Color { Color(NSColor.controlAccentColor) }
+    private var primaryText: Color { colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.18, blue: 0.29) }
+    private var pageBackground: Color { colorScheme == .dark ? Color(red: 0.10, green: 0.11, blue: 0.14) : Color(red: 0.94, green: 0.96, blue: 0.98) }
+    private var cardBackground: Color { colorScheme == .dark ? Color(red: 0.16, green: 0.17, blue: 0.20) : Color.white }
+    private var fieldBackground: Color { colorScheme == .dark ? Color(red: 0.12, green: 0.13, blue: 0.16) : Color(red: 0.97, green: 0.98, blue: 0.99) }
+    private var border: Color { colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07) }
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: colorScheme == .dark ?
-                           [Color(red: 0.13, green: 0.095, blue: 0.09), Color(red: 0.18, green: 0.115, blue: 0.10)] :
-                           [Color(red: 1.00, green: 0.965, blue: 0.92), Color(red: 1.00, green: 0.91, blue: 0.85)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-                .ignoresSafeArea()
-            if !reduceTransparency {
-                RadialGradient(colors: [orange.opacity(colorScheme == .dark ? 0.30 : 0.24), .clear], center: .topLeading, startRadius: 20, endRadius: 460)
-                    .ignoresSafeArea().allowsHitTesting(false)
-            }
+            pageBackground.edgesIgnoringSafeArea(.all)
             VStack(spacing: 0) {
                 header
                 tabBar
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if model.selectedTab == 0 { downloadTab }
-                        else if model.selectedTab == 1 { converterTab }
-                        else { settingsTab }
+                    VStack(alignment: .leading, spacing: 14) {
+                        if model.selectedTab == 0 { downloadTab } else { converterTab }
                     }
                     .padding(.horizontal, 26)
                     .padding(.bottom, 12)
                 }
-                if model.selectedTab != 2 || model.isDownloading {
-                    VStack(spacing: 12) {
-                        statusCard
-                        actionRow
-                        details
-                    }
-                    .padding(.horizontal, 26)
-                    .padding(.bottom, 18)
+                VStack(spacing: 11) {
+                    statusCard
+                    actionRow
+                    details
                 }
+                .padding(.horizontal, 26)
+                .padding(.bottom, 18)
             }
         }
-        .frame(minWidth: 480, minHeight: 560)
-        .tint(accent)
-        .onChange(of: model.selectedTab) { _, tab in
-            guard !model.isDownloading && model.phase == "Ready" else { return }
-            if tab == 0 { model.status = "Paste a YouTube link to get started." }
-            else if tab == 1 {
-                model.status = model.converterSource.map { "Ready to convert \($0.lastPathComponent)." } ?? "Choose a video to convert for QuickTime."
-            }
-        }
-        .task { model.checkAutomaticallyIfNeeded() }
-        .sheet(isPresented: $model.showToolSetup) { toolSetupSheet }
-    }
-
-    private var toolSetupSheet: some View {
-        VStack(spacing: 18) {
-            ZStack {
-                Circle().fill(accent.opacity(0.14))
-                Image(systemName: model.toolsReady ? "checkmark.seal.fill" : "shippingbox.and.arrow.backward.fill")
-                    .font(.system(size: 30, weight: .semibold)).foregroundStyle(accent)
-            }
-            .frame(width: 68, height: 68)
-            Text(model.toolsReady ? "Tools are ready" : "One-time setup")
-                .font(.system(size: 24, weight: .bold, design: .rounded)).foregroundStyle(primaryText)
-            Text("Install yt-dlp, FFmpeg, and FFprobe to download and convert media. The app downloads them directly from the configured project sources and checks their SHA-256 fingerprints before installation.")
-                .font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
-            if model.isInstallingTools || model.toolInstallProgress > 0 {
-                ProgressView(value: model.toolInstallProgress).tint(accent).frame(maxWidth: 390)
-            }
-            Text(model.toolInstallStatus)
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(primaryText.opacity(0.78))
-                .multilineTextAlignment(.center).frame(maxWidth: 420)
-            HStack(spacing: 10) {
-                if model.restartRequired {
-                    Button { model.restartApp() } label: {
-                        Label("Restart App", systemImage: "arrow.clockwise.circle.fill").frame(minWidth: 170)
-                    }
-                    .buttonStyle(.glassProminent)
-                } else {
-                    if !model.isInstallingTools {
-                        Button("Later") { model.showToolSetup = false }.buttonStyle(.glass)
-                    }
-                    Button { model.installRequiredTools() } label: {
-                        Label(model.isInstallingTools ? "Installing…" : "Install Tools", systemImage: "arrow.down.circle.fill")
-                            .frame(minWidth: 170)
-                    }
-                    .buttonStyle(.glassProminent).disabled(model.isInstallingTools)
-                }
-            }
-            Text("An internet connection is required for setup. The tools are stored in your user Library, outside the app.")
-                .font(.system(size: 10)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        .padding(30).frame(width: 520)
-        .interactiveDismissDisabled(model.isInstallingTools || model.restartRequired)
+        .frame(minWidth: 500, minHeight: 620)
     }
 
     private var header: some View {
         HStack(spacing: 16) {
             AppMark()
             VStack(alignment: .leading, spacing: 4) {
-                Text("YouTube Downloader").font(.system(size: 25, weight: .bold, design: .rounded))
-                    .foregroundStyle(primaryText).lineLimit(1).minimumScaleFactor(0.78)
-                Text("Download and convert, ready for your Mac.").font(.system(size: 13))
-                    .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                Text("YouTube Downloader").font(.system(size: 25, weight: .bold, design: .rounded)).foregroundColor(primaryText)
+                Text("Download and convert, ready for your Mac.").font(.system(size: 13)).foregroundColor(.secondary)
             }
             Spacer()
-            Text(releaseVersion + (isBetaRelease ? " Beta" : ""))
-                .font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(accent)
+            Text("2.7.1 Intel Beta")
+                .font(.system(size: 11, weight: .bold, design: .rounded)).foregroundColor(accent)
                 .padding(.horizontal, 11).padding(.vertical, 7)
-                .glassEffect(.regular, in: .capsule)
+                .background(Capsule().fill(cardBackground))
+                .overlay(Capsule().stroke(border))
         }
         .padding(.horizontal, 26).padding(.top, 22).padding(.bottom, 13)
     }
 
     private var tabBar: some View {
-        HStack(spacing: 5) {
-            tab("Download", icon: "arrow.down.to.line", value: 0)
-            tab("QuickTime Converter", icon: "play.rectangle.on.rectangle", value: 1)
-            tab("Settings", icon: "gearshape.fill", value: 2)
+        HStack(spacing: 6) {
+            tabButton("Download", symbol: "↓", value: 0)
+            tabButton("QuickTime Converter", symbol: "▶", value: 1)
         }
         .padding(5)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 15))
+        .background(RoundedRectangle(cornerRadius: 14).fill(cardBackground))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(border))
         .padding(.horizontal, 26).padding(.bottom, 13)
     }
 
-    private func tab(_ title: String, icon: String, value: Int) -> some View {
-        Button { model.selectedTab = value } label: {
-            Label(title, systemImage: icon)
+    private func tabButton(_ title: String, symbol: String, value: Int) -> some View {
+        Button(action: {
+            model.selectedTab = value
+            if !model.isDownloading && model.phase == "Ready" {
+                if value == 0 { model.status = "Paste a YouTube link to get started." }
+                else if let source = model.converterSource { model.status = "Ready to convert \(source.lastPathComponent)." }
+                else { model.status = "Choose a video to convert for QuickTime." }
+            }
+        }) {
+            HStack(spacing: 7) { Text(symbol); Text(title) }
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(model.selectedTab == value ? primaryText : primaryText.opacity(0.65))
+                .foregroundColor(model.selectedTab == value ? Color.white : primaryText.opacity(0.65))
                 .frame(maxWidth: .infinity).frame(height: 35)
-                .background(model.selectedTab == value ? primaryText.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-                .contentShape(RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.plain)
+                .background(RoundedRectangle(cornerRadius: 10).fill(model.selectedTab == value ? accent : Color.clear))
+                .contentShape(Rectangle())
+        }.buttonStyle(PlainButtonStyle())
     }
 
     private var downloadTab: some View {
-        VStack(spacing: 16) {
-            card(glassy: true) {
-                VStack(alignment: .leading, spacing: 14) {
-                    label("YOUTUBE LINK", icon: "link")
+        VStack(spacing: 14) {
+            card {
+                VStack(alignment: .leading, spacing: 13) {
+                    sectionLabel("YOUTUBE LINK")
                     TextField("Paste a YouTube URL here", text: $model.url)
-                        .textFieldStyle(.plain).font(.system(size: 15))
-                        .padding(14)
-                        .background(surfaceFill, in: RoundedRectangle(cornerRadius: 11))
-                        .overlay(RoundedRectangle(cornerRadius: 11).stroke(glassBorder))
-                        .onSubmit { if !model.isDownloading { model.start() } }
-                        .disabled(model.isDownloading)
-                    label("SAVE AS", icon: "square.stack")
+                        .textFieldStyle(PlainTextFieldStyle()).font(.system(size: 15))
+                        .padding(13)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(fieldBackground))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(border))
+                    sectionLabel("SAVE AS")
                     HStack(spacing: 10) {
-                        formatButton("Video", sub: "QuickTime MP4", icon: "play.rectangle.fill", value: 0)
-                        formatButton("Audio", sub: "MP3 file", icon: "waveform", value: 1)
+                        choiceButton("Video", subtitle: "QuickTime MP4", symbol: "▶", selected: model.format == 0) { model.format = 0 }
+                        choiceButton("Audio", subtitle: "MP3 file", symbol: "♫", selected: model.format == 1) { model.format = 1 }
                     }
                     if model.format == 0 {
-                        label("CONVERSION MODE", icon: "slider.horizontal.3")
-                        Picker("Conversion mode", selection: $model.downloadQuality) {
-                            Text("Fast · Hardware").tag(0)
-                            Text("Balanced").tag(1)
-                            Text("High Quality").tag(2)
-                        }
-                        .pickerStyle(.segmented).labelsHidden().disabled(model.isDownloading)
-                        Text(downloadQualityDescription)
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        sectionLabel("DOWNLOAD QUALITY")
+                        Picker("Download quality", selection: $model.downloadQuality) {
+                            Text("Fast · Hardware").tag(0); Text("Balanced").tag(1); Text("High Quality").tag(2)
+                        }.pickerStyle(SegmentedPickerStyle()).labelsHidden().disabled(model.isDownloading)
+                        Text(downloadQualityDescription).font(.system(size: 11)).foregroundColor(.secondary)
                     } else {
-                        label("MP3 QUALITY", icon: "waveform")
+                        sectionLabel("MP3 QUALITY")
                         Picker("MP3 quality", selection: $model.audioQuality) {
-                            Text("128 kbps").tag(0)
-                            Text("192 kbps").tag(1)
-                            Text("320 kbps").tag(2)
-                        }
-                        .pickerStyle(.segmented).labelsHidden().disabled(model.isDownloading)
-                        Text(audioQualityDescription)
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text("128 kbps").tag(0); Text("192 kbps").tag(1); Text("320 kbps").tag(2)
+                        }.pickerStyle(SegmentedPickerStyle()).labelsHidden().disabled(model.isDownloading)
+                        Text(audioQualityDescription).font(.system(size: 11)).foregroundColor(.secondary)
                     }
                 }
             }
             card {
                 HStack(spacing: 12) {
-                    Image(systemName: "folder.fill").font(.system(size: 20)).foregroundStyle(accent).frame(width: 30)
+                    Text("▣").font(.system(size: 20)).foregroundColor(accent).frame(width: 30)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Save location").font(.system(size: 13, weight: .semibold)).foregroundStyle(primaryText)
-                        Text(model.folder.path).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Text("Save location").font(.system(size: 13, weight: .semibold)).foregroundColor(primaryText)
+                        Text(model.folder.path).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
                     Button("Change") { model.chooseFolder() }.disabled(model.isDownloading)
@@ -948,169 +676,48 @@ struct ContentView: View {
     }
 
     private var converterTab: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 14) {
             card {
-                VStack(alignment: .leading, spacing: 8) {
-                    label("SOURCE VIDEO", icon: "film")
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionLabel("SOURCE VIDEO")
                     HStack(spacing: 12) {
-                        Image(systemName: "film.stack").font(.system(size: 21)).foregroundStyle(accent).frame(width: 30)
+                        Text("▤").font(.system(size: 21)).foregroundColor(accent).frame(width: 30)
                         Text(model.converterSource?.lastPathComponent ?? "No video selected")
-                            .font(.system(size: 13)).foregroundStyle(model.converterSource == nil ? .secondary : .primary)
+                            .font(.system(size: 13)).foregroundColor(model.converterSource == nil ? .secondary : primaryText)
                             .lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Button("Choose Video") { model.chooseVideo() }.disabled(model.isDownloading)
                     }
                 }
             }
-            card(glassy: true) {
-                VStack(alignment: .leading, spacing: 8) {
-                    label("QUICKTIME OUTPUT", icon: "square.stack")
-                    presetButton("H.264 MP4", description: "Best compatibility · moderate size", icon: "play.rectangle.fill", value: 0)
-                    presetButton("HEVC MP4", description: "Potentially smaller · newer Macs", icon: "sparkles.tv", value: 1)
-                    presetButton("ProRes MOV", description: "Editing quality · very large files", icon: "film.fill", value: 2)
-                    label("QUALITY", icon: "slider.horizontal.3")
-                    Picker("Quality", selection: $model.converterQuality) {
-                        Text("Fast").tag(0)
-                        Text("Balanced").tag(1)
-                        Text("High Quality").tag(2)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().disabled(model.isDownloading)
-                    Text(conversionDescription).font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private var settingsTab: some View {
-        VStack(spacing: 12) {
-            card(glassy: true) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 10) {
-                        ZStack {
-                            Circle().fill(accent.opacity(0.14))
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 15, weight: .bold)).foregroundStyle(accent)
-                        }.frame(width: 34, height: 34)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Required Tools").font(.system(size: 16, weight: .bold, design: .rounded)).foregroundStyle(primaryText)
-                            Text("Install and maintain the download engine").font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if model.isCheckingForUpdates { ProgressView().controlSize(.small) }
-                        else {
-                            Label(model.toolsReady ? "Ready" : "Setup needed", systemImage: model.toolsReady ? "checkmark.circle.fill" : "arrow.down.circle.fill")
-                                .font(.system(size: 10, weight: .semibold)).foregroundStyle(accent)
-                                .padding(.horizontal, 9).padding(.vertical, 5)
-                                .background(accent.opacity(0.11), in: Capsule())
-                        }
-                    }
-
-                    Divider().opacity(0.35)
-
-                    Toggle(isOn: $model.autoUpdateYTDLP) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Automatic updates")
-                                .font(.system(size: 14, weight: .semibold)).foregroundStyle(primaryText)
-                            Text("Checks GitHub at most once every six hours")
-                                .font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-
-                    HStack(spacing: 10) {
-                        versionTile("INSTALLED", value: model.activeYTDLPVersion, icon: "shippingbox.fill")
-                        versionTile("LATEST", value: model.latestYTDLPVersion ?? "Not checked", icon: "sparkles")
-                    }
-
-                    HStack(spacing: 8) {
-                        Image(systemName: model.updateStatus.contains("failed") ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
-                            .foregroundStyle(model.updateStatus.contains("failed") ? .orange : accent)
-                        Text(model.updateStatus).font(.system(size: 11, weight: .medium)).foregroundStyle(primaryText.opacity(0.74))
-                            .lineLimit(2)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 11).padding(.vertical, 9)
-                    .background(accent.opacity(0.075), in: RoundedRectangle(cornerRadius: 10))
-
-                    HStack(spacing: 9) {
-                        Button { model.checkForYTDLPUpdates() } label: {
-                            Label("Check Now", systemImage: "arrow.clockwise")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.glassProminent).disabled(model.isCheckingForUpdates || model.isDownloading || !model.toolsReady)
-                    }
-                }
-            }
-
             card {
-                VStack(alignment: .leading, spacing: 11) {
-                    label("SECURITY & STORAGE", icon: "checkmark.shield.fill")
-                    settingsRow("Official source", detail: "yt-dlp_macos from GitHub", icon: "network")
-                    settingsRow("Verified download", detail: "SHA-256 checked before install", icon: "checkmark.seal.fill")
-                    settingsRow("Safe storage", detail: "Tools install outside the app", icon: "folder.badge.gearshape")
-                    Divider().opacity(0.35)
-                    HStack(spacing: 9) {
-                        Image(systemName: "folder.fill").foregroundStyle(accent).frame(width: 22)
-                        Text("Application Support / YouTube Downloader / Tools")
-                            .font(.system(size: 10, design: .rounded)).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Button("Show") { model.showManagedToolsFolder() }.controlSize(.small)
-                    }
+                VStack(alignment: .leading, spacing: 9) {
+                    sectionLabel("QUICKTIME OUTPUT")
+                    presetButton("H.264 MP4", subtitle: "Best compatibility · moderate size", value: 0)
+                    presetButton("HEVC MP4", subtitle: "Potentially smaller · newer Macs", value: 1)
+                    presetButton("ProRes MOV", subtitle: "Editing quality · very large files", value: 2)
+                    sectionLabel("QUALITY")
+                    Picker("Quality", selection: $model.converterQuality) {
+                        Text("Fast").tag(0); Text("Balanced").tag(1); Text("High Quality").tag(2)
+                    }.pickerStyle(SegmentedPickerStyle()).labelsHidden().disabled(model.isDownloading)
+                    Text(converterDescription).font(.system(size: 11)).foregroundColor(.secondary)
                 }
             }
-
-            HStack(spacing: 10) {
-                Image(systemName: "wrench.and.screwdriver.fill").foregroundStyle(accent).frame(width: 26)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Media tools stay pinned").font(.system(size: 12, weight: .semibold)).foregroundStyle(primaryText)
-                    Text("FFmpeg and FFprobe install from fixed, checksum-verified downloads.")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 15).padding(.vertical, 12)
-            .background(surfaceFill.opacity(0.8), in: RoundedRectangle(cornerRadius: 15))
-            .overlay(RoundedRectangle(cornerRadius: 15).stroke(glassBorder))
-        }
-    }
-
-    private func versionTile(_ title: String, value: String, icon: String) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(accent).frame(width: 21)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 9, weight: .bold)).tracking(0.6).foregroundStyle(.secondary)
-                Text(value).font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(primaryText)
-                    .lineLimit(1).minimumScaleFactor(0.75)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(10).frame(maxWidth: .infinity)
-        .background(surfaceFill, in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).stroke(glassBorder))
-    }
-
-    private func settingsRow(_ title: String, detail: String, icon: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(accent).frame(width: 22)
-            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(primaryText)
-            Spacer()
-            Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
         }
     }
 
     private var statusCard: some View {
-        card(glassy: true) {
-            VStack(alignment: .leading, spacing: 12) {
+        card {
+            VStack(alignment: .leading, spacing: 11) {
                 HStack {
-                    Text(model.phase.uppercased()).font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.2).foregroundStyle(accent)
+                    Text(model.phase.uppercased()).font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.2).foregroundColor(accent)
                     Spacer()
-                    Text("\(Int(model.progress * 100))%").font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
+                    Text("\(Int(model.progress * 100))%").font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundColor(.secondary)
                 }
-                Text(model.status).font(.system(size: 16, weight: .semibold, design: .rounded)).foregroundStyle(primaryText).lineLimit(2)
+                Text(model.status).font(.system(size: 16, weight: .semibold, design: .rounded)).foregroundColor(primaryText).lineLimit(2)
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(primaryText.opacity(0.12))
+                        Capsule().fill(primaryText.opacity(0.10))
                         Capsule().fill(accent).frame(width: max(0, geometry.size.width * model.progress))
                     }
                 }.frame(height: 8)
@@ -1119,151 +726,152 @@ struct ContentView: View {
     }
 
     private var actionRow: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        HStack(spacing: 10) {
             Button(action: {
-                if model.isDownloading { model.cancel() }
-                else if model.selectedTab == 0 { model.start() }
-                else { model.startConversion() }
+                if model.isDownloading {
+                    model.cancel()
+                } else {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    DispatchQueue.main.async {
+                        if model.selectedTab == 0 { model.start() }
+                        else { model.startConversion() }
+                    }
+                }
             }) {
-                Label(model.isDownloading ? "Cancel" : model.selectedTab == 0 ? "Download" : "Convert Video",
-                      systemImage: model.isDownloading ? "xmark" : model.selectedTab == 0 ? "arrow.down.to.line" : "arrow.triangle.2.circlepath")
-                    .font(.system(size: 14, weight: .semibold))
+                Text(model.isDownloading ? "Cancel" : model.selectedTab == 0 ? "Download" : "Convert Video")
+                    .font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
                     .frame(maxWidth: .infinity).frame(height: 40)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(model.isDownloading ? Color(red: 0.70, green: 0.32, blue: 0.35) : accent)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(model.isDownloading ? Color(red: 0.70, green: 0.32, blue: 0.35) : accent))
+            }.buttonStyle(PlainButtonStyle())
             Button(model.latestOutput == nil ? "Open Folder" : "Show Result") { model.openFolder() }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(primaryText)
+                .font(.system(size: 13, weight: .semibold)).foregroundColor(primaryText)
                 .frame(height: 40).padding(.horizontal, 16)
-                .buttonStyle(.glass)
-            }
+                .background(RoundedRectangle(cornerRadius: 10).fill(cardBackground))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(border))
+                .buttonStyle(PlainButtonStyle())
         }
     }
 
     private var details: some View {
-        DisclosureGroup("Details") {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Details").font(.system(size: 12, weight: .semibold))
             ScrollView {
                 Text(model.log.isEmpty ? "Download and conversion messages will appear here." : model.log)
-                    .font(.system(size: 10, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }.frame(height: 100)
-        }
-        .font(.system(size: 12)).padding(.horizontal, 4)
+                    .font(.system(size: 10, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 72)
+        }.padding(.horizontal, 4)
     }
 
-    private func card<Content: View>(glassy: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
-        Group {
-            if glassy && !reduceTransparency {
-                content().padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 19))
-            } else {
-                content().padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(surfaceFill, in: RoundedRectangle(cornerRadius: 19))
-            }
-        }
-        .overlay(RoundedRectangle(cornerRadius: 19).stroke(glassBorder))
-        .shadow(color: primaryText.opacity(0.06), radius: 12, y: 6)
+    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content().padding(17).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 17).fill(cardBackground))
+            .overlay(RoundedRectangle(cornerRadius: 17).stroke(border))
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.20 : 0.06), radius: 10, x: 0, y: 5)
     }
 
-    private func label(_ title: String, icon: String) -> some View {
-        Label(title, systemImage: icon).font(.system(size: 11, weight: .bold)).tracking(0.7).foregroundStyle(primaryText.opacity(0.65))
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title).font(.system(size: 11, weight: .bold)).tracking(0.7).foregroundColor(primaryText.opacity(0.62))
     }
 
-    private func formatButton(_ title: String, sub: String, icon: String, value: Int) -> some View {
-        Button { model.format = value } label: {
+    private func choiceButton(_ title: String, subtitle: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: icon).font(.system(size: 19)).frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 13, weight: .semibold))
-                    Text(sub).font(.system(size: 11))
-                }
-                Spacer()
-                if model.format == value { Image(systemName: "checkmark.circle.fill") }
+                Text(symbol).font(.system(size: 18)).frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) { Text(title).font(.system(size: 13, weight: .semibold)); Text(subtitle).font(.system(size: 11)) }
+                Spacer(); if selected { Text("✓") }
             }
-            .foregroundStyle(model.format == value ? accent : primaryText.opacity(0.7))
-            .padding(12).frame(maxWidth: .infinity)
-            .background(model.format == value ? accent.opacity(0.12) : surfaceFill, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(model.format == value ? accent.opacity(0.40) : glassBorder))
-        }.buttonStyle(.plain).disabled(model.isDownloading)
+            .foregroundColor(selected ? accent : primaryText.opacity(0.70)).padding(12).frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 12).fill(selected ? accent.opacity(0.10) : fieldBackground))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? accent.opacity(0.45) : border))
+        }.buttonStyle(PlainButtonStyle()).disabled(model.isDownloading)
     }
 
-    private func presetButton(_ title: String, description: String, icon: String, value: Int) -> some View {
-        Button { model.converterPreset = value } label: {
-            HStack(spacing: 11) {
-                Image(systemName: icon).font(.system(size: 19)).frame(width: 27)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 13, weight: .semibold))
-                    Text(description).font(.system(size: 11))
-                }
-                Spacer()
-                if model.converterPreset == value { Image(systemName: "checkmark.circle.fill") }
-            }
-            .foregroundStyle(model.converterPreset == value ? accent : primaryText.opacity(0.7))
-            .padding(6).frame(maxWidth: .infinity)
-            .background(model.converterPreset == value ? accent.opacity(0.12) : surfaceFill, in: RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).stroke(model.converterPreset == value ? accent.opacity(0.40) : glassBorder))
-        }.buttonStyle(.plain).disabled(model.isDownloading)
-    }
-
-    private var conversionDescription: String {
-        switch model.converterPreset {
-        case 0:
-            switch model.converterQuality {
-            case 0: "Uses the Mac’s video hardware. Fastest and usually quieter."
-            case 1: "Good quality with smaller files. Uses the CPU."
-            default: "Keeps more detail. Slower and uses more CPU."
-            }
-        case 1:
-            switch model.converterQuality {
-            case 0: "HEVC can make smaller files, but even Fast uses the CPU."
-            case 1: "Balances conversion time and file size."
-            default: "Best detail at the slowest speed."
-            }
-        default:
-            switch model.converterQuality {
-            case 0: "ProRes LT: fast editing and large files."
-            case 1: "ProRes 422: editing quality and larger files."
-            default: "ProRes 422 HQ: maximum detail and very large files."
-            }
-        }
+    private func presetButton(_ title: String, subtitle: String, value: Int) -> some View {
+        choiceButton(title, subtitle: subtitle, symbol: value == 2 ? "▥" : "▶", selected: model.converterPreset == value) { model.converterPreset = value }
     }
 
     private var downloadQualityDescription: String {
-        switch model.downloadQuality {
-        case 0: "Uses the Mac’s video hardware when available. Fastest and usually quieter."
-        case 1: "Uses the CPU for good quality and smaller files."
-        default: "Uses the CPU to keep more detail. Slowest option."
-        }
+        if model.downloadQuality == 0 { return "Uses Intel VideoToolbox when available. Fastest and usually quieter." }
+        if model.downloadQuality == 1 { return "Uses the CPU for good quality and smaller files." }
+        return "Uses the CPU to keep more detail. Slowest option."
     }
-
     private var audioQualityDescription: String {
-        switch model.audioQuality {
-        case 0: "Smaller files for speech. Source audio may limit quality."
-        case 1: "Balanced podcast audio and file size."
-        default: "Largest MP3 files. Cannot improve low-quality source audio."
-        }
+        if model.audioQuality == 0 { return "Smaller files for speech. Source audio may limit quality." }
+        if model.audioQuality == 1 { return "Balanced podcast audio and file size." }
+        return "Largest MP3 files. Cannot improve low-quality source audio."
+    }
+    private var converterDescription: String {
+        if model.converterPreset == 0 && model.converterQuality == 0 { return "Uses Intel VideoToolbox when available. Fastest and usually quieter." }
+        if model.converterPreset == 0 { return model.converterQuality == 1 ? "Good quality with smaller files. Uses the CPU." : "Keeps more detail. Slower and uses more CPU." }
+        if model.converterPreset == 1 { return model.converterQuality == 0 ? "HEVC can make smaller files." : "HEVC balances detail with a smaller output file." }
+        return "ProRes is designed for editing and creates very large files."
     }
 }
 
 struct AppMark: View {
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 18).fill(LinearGradient(colors: [Color(red: 1.00, green: 0.62, blue: 0.18), Color(red: 0.96, green: 0.28, blue: 0.24)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            Image(systemName: "play.rectangle.fill")
-                .font(.system(size: 29)).foregroundStyle(.white)
-            Image(systemName: "arrow.down")
-                .font(.system(size: 13, weight: .heavy)).foregroundStyle(Color(red: 0.76, green: 0.18, blue: 0.12))
-                .frame(width: 24, height: 24).background(.white, in: Circle()).offset(x: 22, y: 20)
+            RoundedRectangle(cornerRadius: 18).fill(LinearGradient(gradient: Gradient(colors: [Color(red: 0.25, green: 0.84, blue: 0.89), Color(red: 0.22, green: 0.46, blue: 0.91)]), startPoint: .topLeading, endPoint: .bottomTrailing))
+            Text("▶").font(.system(size: 29)).foregroundColor(.white)
+            Text("↓").font(.system(size: 13, weight: .heavy)).foregroundColor(Color(red: 0.11, green: 0.22, blue: 0.37))
+                .frame(width: 24, height: 24).background(Circle().fill(Color.white)).offset(x: 22, y: 20)
         }.frame(width: 64, height: 64)
     }
 }
 
 @main
-struct YouTubeDownloaderApp: App {
-    var body: some Scene {
-        WindowGroup { ContentView() }
-            .defaultSize(width: 560, height: 780)
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var window: NSWindow?
+    private let model = DownloadModel()
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.run()
     }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        installMenus()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 570, height: 780),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = "YouTube Downloader 2.7.1 Intel Beta"
+        window.minSize = NSSize(width: 500, height: 620)
+        window.contentView = NSHostingView(rootView: ContentView(model: model))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.window = window
+        DispatchQueue.main.async { [weak self] in self?.model.offerToolSetup() }
+    }
+
+    private func installMenus() {
+        let mainMenu = NSMenu()
+
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About YouTube Downloader Intel", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Quit YouTube Downloader Intel", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
