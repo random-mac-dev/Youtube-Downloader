@@ -6,12 +6,12 @@ source_dir="$project_dir/Sources"
 assets_dir="$project_dir/Assets"
 third_party_dir="$project_dir/ThirdParty"
 output_dir="$project_dir/dist"
-cache_dir="${TMPDIR:-/tmp}/youtube-downloader-2.7.0-release-build"
-app="$output_dir/YouTube Downloader 2.7.0.app"
-zip="$output_dir/YouTube Downloader 2.7.0.zip"
-dmg="$output_dir/YouTube Downloader 2.7.0.dmg"
+cache_dir="${TMPDIR:-/tmp}/youtube-downloader-2.7.1-release-build"
+app="$output_dir/YouTube Downloader 2.7.1 Beta.app"
+zip="$output_dir/YouTube Downloader 2.7.1 Beta.zip"
+dmg="$output_dir/YouTube Downloader 2.7.1 Beta.dmg"
 staging="$cache_dir/dmg-staging"
-hybrid="$cache_dir/YouTube Downloader 2.7.0.hfs.dmg"
+hybrid="$cache_dir/YouTube Downloader 2.7.1 Beta.hfs.dmg"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 
 mkdir -p "$cache_dir" "$output_dir"
@@ -40,8 +40,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.codex.youtube-downloader.app</string>
 <key>CFBundleName</key><string>YouTube Downloader</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.7.0</string>
-<key>CFBundleVersion</key><string>23</string>
+<key>CFBundleShortVersionString</key><string>2.7.1</string>
+<key>CFBundleVersion</key><string>26</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Noah Bloedel</string>
@@ -81,7 +81,7 @@ hdiutil verify "$dmg" >/dev/null
 
 (
     cd "$output_dir"
-    shasum -a 256 "${dmg:t}" "${zip:t}" > "SHA256SUMS-2.7.0.txt"
+    shasum -a 256 "${dmg:t}" "${zip:t}" > "SHA256SUMS-2.7.1.txt"
 )
 
 echo "Built: $app"
