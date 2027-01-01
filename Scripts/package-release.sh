@@ -6,12 +6,12 @@ source_dir="$project_dir/Sources"
 assets_dir="$project_dir/Assets"
 third_party_dir="$project_dir/ThirdParty"
 output_dir="$project_dir/dist"
-cache_dir="${TMPDIR:-/tmp}/youtube-downloader-2.7.0-release-build"
-app="$output_dir/YouTube Downloader 2.7.0.app"
-zip="$output_dir/YouTube Downloader 2.7.0.zip"
-dmg="$output_dir/YouTube Downloader 2.7.0.dmg"
+cache_dir="${TMPDIR:-/tmp}/youtube-downloader-2.7.1-intel-build"
+app="$output_dir/YouTube Downloader 2.7.1 Intel Beta.app"
+zip="$output_dir/YouTube Downloader 2.7.1 Intel Beta.zip"
+dmg="$output_dir/YouTube Downloader 2.7.1 Intel Beta.dmg"
 staging="$cache_dir/dmg-staging"
-hybrid="$cache_dir/YouTube Downloader 2.7.0.hfs.dmg"
+hybrid="$cache_dir/YouTube Downloader 2.7.1 Intel Beta.hfs.dmg"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 
 mkdir -p "$cache_dir" "$output_dir"
@@ -27,7 +27,7 @@ PY
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
 CLANG_MODULE_CACHE_PATH="$cache_dir/clang-cache" \
 SWIFTPM_MODULECACHE_OVERRIDE="$cache_dir/clang-cache" \
-swiftc -swift-version 6 -parse-as-library -target arm64-apple-macosx26.0 -sdk "$sdk" -O \
+swiftc -swift-version 5 -parse-as-library -target x86_64-apple-macosx10.15 -sdk "$sdk" -O \
     "$source_dir/YouTubeDownloader.swift" -o "$app/Contents/MacOS/YouTubeDownloader"
 
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -37,12 +37,12 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>YouTube Downloader</string>
 <key>CFBundleExecutable</key><string>YouTubeDownloader</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleIdentifier</key><string>local.codex.youtube-downloader.app</string>
+<key>CFBundleIdentifier</key><string>local.codex.youtube-downloader.intel</string>
 <key>CFBundleName</key><string>YouTube Downloader</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.7.0</string>
-<key>CFBundleVersion</key><string>23</string>
-<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>CFBundleShortVersionString</key><string>2.7.1</string>
+<key>CFBundleVersion</key><string>26</string>
+<key>LSMinimumSystemVersion</key><string>10.15</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Noah Bloedel</string>
 </dict></plist>
@@ -63,7 +63,7 @@ ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 unzip -t "$zip" >/dev/null
 
 mkdir -p "$staging/.background"
-ditto "$app" "$staging/YouTube Downloader.app"
+ditto "$app" "$staging/YouTube Downloader Intel.app"
 ln -s /Applications "$staging/Applications"
 cp "$assets_dir/installer-background-final.png" "$staging/.background/installer.png"
 cp "$assets_dir/DS_Store.template" "$staging/.DS_Store"
@@ -81,7 +81,7 @@ hdiutil verify "$dmg" >/dev/null
 
 (
     cd "$output_dir"
-    shasum -a 256 "${dmg:t}" "${zip:t}" > "SHA256SUMS-2.7.0.txt"
+    shasum -a 256 "${dmg:t}" "${zip:t}" > "SHA256SUMS-2.7.1.txt"
 )
 
 echo "Built: $app"
