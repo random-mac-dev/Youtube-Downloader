@@ -82,7 +82,7 @@ final class DownloadModel: ObservableObject {
             do {
                 var request = URLRequest(url: URL(string: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")!)
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("YouTubeDownloader/2.7.0", forHTTPHeaderField: "User-Agent")
+                request.setValue("YouTubeDownloader/2.7.1", forHTTPHeaderField: "User-Agent")
                 let (releaseData, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                     throw UpdateError.message("GitHub returned an unexpected response.")
@@ -166,7 +166,7 @@ final class DownloadModel: ObservableObject {
             do {
                 var request = URLRequest(url: URL(string: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")!)
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("YouTubeDownloader/2.7.0", forHTTPHeaderField: "User-Agent")
+                request.setValue("YouTubeDownloader/2.7.1", forHTTPHeaderField: "User-Agent")
                 let (releaseData, releaseResponse) = try await URLSession.shared.data(for: request)
                 guard let releaseHTTP = releaseResponse as? HTTPURLResponse, releaseHTTP.statusCode == 200 else {
                     throw UpdateError.message("GitHub returned an unexpected response.")
@@ -215,6 +215,8 @@ final class DownloadModel: ObservableObject {
         }
     }
 
+    private var quitAfterSetupDismissal = false
+
     func restartApp() {
         guard restartRequired, !isInstallingTools else { return }
         let currentPID = ProcessInfo.processInfo.processIdentifier
@@ -232,10 +234,18 @@ final class DownloadModel: ObservableObject {
         task.standardError = FileHandle.nullDevice
         do {
             try task.run()
-            NSApp.terminate(nil)
+            quitAfterSetupDismissal = true
+            showToolSetup = false
         } catch {
-            toolInstallStatus = "Close and reopen the app to finish setup."
+            restartRequired = false
+            toolInstallStatus = "Could not schedule a restart. Tools are ready. Select Later to continue or quit and reopen the app."
         }
+    }
+
+    func toolSetupDidDismiss() {
+        guard quitAfterSetupDismissal else { return }
+        quitAfterSetupDismissal = false
+        NSApp.terminate(nil)
     }
 
     private nonisolated static func downloadVerified(_ url: URL, expectedSHA256: String) async throws -> URL {
@@ -753,8 +763,8 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @StateObject private var model = DownloadModel()
-    private let releaseVersion = "2.7.0"
-    private let isBetaRelease = false
+    private let releaseVersion = "2.7.1"
+    private let isBetaRelease = true
     private let navy = Color(red: 0.09, green: 0.18, blue: 0.29)
     private var primaryText: Color { colorScheme == .dark ? .white : navy }
     private var glassBorder: Color { colorScheme == .dark ? .white.opacity(0.14) : .white.opacity(0.55) }
@@ -807,7 +817,7 @@ struct ContentView: View {
             }
         }
         .task { model.checkAutomaticallyIfNeeded() }
-        .sheet(isPresented: $model.showToolSetup) { toolSetupSheet }
+        .sheet(isPresented: $model.showToolSetup, onDismiss: model.toolSetupDidDismiss) { toolSetupSheet }
     }
 
     private var toolSetupSheet: some View {
