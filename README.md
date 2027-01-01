@@ -3,19 +3,19 @@
 
   # YouTube Downloader for macOS
 
-  A native SwiftUI app for downloading videos you own or have permission to save, creating QuickTime-compatible files, and converting local videos without a trip to Terminal.
+  A native SwiftUI app for downloading YouTube videos you own or have permission to save, creating QuickTime-compatible files, and converting local videos without a trip to Terminal.
 
-  **Current release: 2.6.4 Beta · Apple silicon · macOS 26 or later**
+  **Current release: 2.7.0 · Apple silicon · macOS 26 or later**
 </div>
 
 > This independent project is not affiliated with, endorsed by, or sponsored by YouTube or Google. Use it only for media you created, own, or have permission to download.
 
 > [!IMPORTANT]
-> This is an experimental unsigned beta. It is ad hoc signed and has not been notarized by Apple, so macOS may require **Open Anyway** on first launch.
+> The public DMG is ad hoc signed and has not been notarized by Apple, so macOS may require **Open Anyway** on first launch.
 
 ## What it does
 
-- Downloads a video as a QuickTime-compatible MP4.
+- Downloads supported YouTube videos as QuickTime-compatible MP4 files.
 - Extracts audio as an MP3 at 128, 192, or 320 kbps.
 - Offers Fast, Balanced, and High Quality video conversion modes.
 - Converts existing videos to H.264 MP4, HEVC MP4, or ProRes MOV.
@@ -35,7 +35,7 @@ The DMG uses a compact Finder window with a branded orange and coral background.
 
 ## Installation
 
-1. Download `YouTube Downloader 2.6.4 Beta.dmg` from the latest GitHub prerelease.
+1. Download `YouTube Downloader 2.7.0.dmg` from the [GitHub Releases](https://github.com/random-mac-dev/Youtube-Downloader/releases).
 2. Open the DMG.
 3. Drag **YouTube Downloader** onto **Applications**.
 4. Open the app from Applications.
@@ -43,7 +43,7 @@ The DMG uses a compact Finder window with a branded orange and coral background.
 
 ### If macOS blocks the app
 
-This beta is not Developer ID signed or notarized:
+For the public ad hoc signed build:
 
 1. Try opening the app once.
 2. Open **System Settings → Privacy & Security**.
@@ -52,7 +52,7 @@ This beta is not Developer ID signed or notarized:
 
 ## One-time tool setup
 
-The 2.6.4 DMG does not contain yt-dlp, FFmpeg, or FFprobe. The app downloads them directly from the configured project sources during optional one-time setup, verifies their SHA-256 fingerprints, and stores them under `~/Library/Application Support/YouTube Downloader/Tools`. After installation, the popup requires a restart. The app fully quits before opening one clean replacement instance, ensuring every tool is loaded correctly. No Terminal commands are required.
+The 2.7.0 DMG does not contain yt-dlp, FFmpeg, or FFprobe. The app downloads them directly from the configured project sources during optional one-time setup, verifies their SHA-256 fingerprints, and stores them under `~/Library/Application Support/YouTube Downloader/Tools`. After installation, the popup requires a restart. The app fully quits before opening one clean replacement instance, ensuring every tool is loaded correctly. No Terminal commands are required.
 
 ## Download modes
 
@@ -96,7 +96,7 @@ Updates:
 - Are stored under `~/Library/Application Support/YouTube Downloader/Tools`.
 - Do not modify the signed application bundle.
 
-FFmpeg and FFprobe stay pinned to the tested versions shipped with the app.
+FFmpeg and FFprobe stay pinned to the tested versions selected by the app.
 
 ## Building from source
 
@@ -106,11 +106,13 @@ The current release script targets Apple silicon and macOS 26:
 zsh Scripts/package-release.sh
 ```
 
+For Developer ID distribution, set `DEVELOPER_ID_APPLICATION` to your signing identity and `NOTARY_PROFILE` to your stored notarytool profile. The script submits and staples the DMG when both are configured.
+
 The script:
 
 1. Compiles the SwiftUI application.
 2. Bundles the icon and third-party notices, without bundling tool executables.
-3. Applies an ad hoc code signature for beta testing.
+3. Signs the app with Developer ID when configured, or applies an ad hoc signature.
 4. Creates the app, ZIP, and branded DMG in `dist/`.
 5. Verifies the archives and creates SHA-256 checksums.
 
@@ -118,7 +120,7 @@ The script automatically uses the macOS SDK installed with Xcode or the Xcode Co
 
 The primary source file is [`Sources/YouTubeDownloader.swift`](Sources/YouTubeDownloader.swift).
 
-## Bundled components
+## Required components
 
 | Component | Version | Purpose |
 |---|---:|---|
@@ -126,7 +128,7 @@ The primary source file is [`Sources/YouTubeDownloader.swift`](Sources/YouTubeDo
 | [FFmpeg](https://ffmpeg.org/) | 9.0.2 | Downloaded during setup |
 | FFprobe | 9.0.2 | Downloaded during setup |
 
-See [`ThirdParty/THIRD_PARTY_NOTICES.md`](ThirdParty/THIRD_PARTY_NOTICES.md) and [`ThirdParty/Licenses`](ThirdParty/Licenses) for bundled license information.
+See [`ThirdParty/THIRD_PARTY_NOTICES.md`](ThirdParty/THIRD_PARTY_NOTICES.md) and [`ThirdParty/Licenses`](ThirdParty/Licenses) for third-party license information.
 
 Before publishing a binary release, complete every applicable item in [`PUBLIC_RELEASE_CHECKLIST.md`](PUBLIC_RELEASE_CHECKLIST.md). The downloadable app does not contain third-party tool executables; tools are obtained separately during setup and retain their own licenses.
 
@@ -135,8 +137,8 @@ Before publishing a binary release, complete every applicable item in [`PUBLIC_R
 
 ## Known limitations
 
-- The current 2.6.4 build supports Apple silicon and requires macOS 26 or later.
-- The beta app and DMG are not Developer ID signed or notarized, so Gatekeeper may require manual approval.
+- The current 2.7.0 build supports Apple silicon and requires macOS 26 or later.
+- The public app and DMG are not Developer ID signed or notarized, so Gatekeeper may require manual approval.
 - Intel and older macOS work remains experimental and is maintained separately.
 - Website changes can temporarily break downloads until yt-dlp provides an update.
 - Download and conversion speed depends on the source, network, selected quality, and Mac hardware.
